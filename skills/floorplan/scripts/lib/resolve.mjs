@@ -547,6 +547,28 @@ export function createResolver(root, files) {
     return { unresolved: true };
   };
 
+  // ---- CSS, Sass, Less: a relative file, a Sass partial, or (for `@import "pkg/file.css"`) an npm package ----
+  const resolveCss = (from, imp) => {
+    const old = () => resolveRelative(from, imp.spec, ['.css', '.scss', '.sass', '.less']).file
+      ? resolveRelative(from, imp.spec, ['.css', '.scss'])
+      : resolveRelative(from, P.join(P.dirname(imp.spec), '_' + P.basename(imp.spec)), ['.scss', '.sass']);
+    if (!imp.bare) return old();
+    // a bare name is a file next to this one only if it really is there (not a look-alike by file name elsewhere)
+    const base = P.normalize(P.join(P.dirname(from), imp.bare));
+    for (const e of ['', '.css', '.scss', '.sass', '.less']) if (fileSet.has(base + e)) return { file: base + e };
+    const partial = P.join(P.dirname(base), '_' + P.basename(base));
+    for (const e of ['.scss', '.sass']) if (fileSet.has(partial + e)) return { file: partial + e };
+    const spec = imp.bare.replace(/^~/, '');
+    if (!/^(?:[a-z][a-z0-9+.-]*:|\/)/i.test(spec)) { // not a URL or an absolute path
+      const parts = spec.split('/');
+      const name = spec.startsWith('@') ? parts.slice(0, 2).join('/') : parts[0];
+      // a Sass `@use "variables"` is a partial that wasn't found, not a package: a package is scoped or has a path in it
+      const plain = /\.(?:scss|sass|less)$/.test(from);
+      if (/^(?:@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*$/i.test(name) && (spec.startsWith('@') || parts.length > 1 || !plain)) return { external: name, eco: 'npm' };
+    }
+    return old();
+  };
+
   // ---- Shopify themes ----
   const resolveLiquid = (from, imp) => {
     const app = /^shopify:\/\/apps\/([\w-]+)/.exec(imp.spec);
@@ -625,7 +647,7 @@ export function createResolver(root, files) {
       case 'ruby': return resolveRelative(file.path, imp.spec, ['.rb']);
       case 'php': return resolvePhp(file.path, imp, file.repo);
       case 'liquid': return resolveLiquid(file.path, imp);
-      case 'css': return resolveRelative(file.path, imp.spec, ['.css', '.scss', '.sass', '.less']).file ? resolveRelative(file.path, imp.spec, ['.css', '.scss']) : resolveRelative(file.path, P.join(P.dirname(imp.spec), '_' + P.basename(imp.spec)), ['.scss', '.sass']);
+      case 'css': return resolveCss(file.path, imp);
       default: return resolveRelative(file.path, imp.spec, []);
     }
   };

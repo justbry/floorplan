@@ -201,6 +201,11 @@ http.push(...svelteKit.http);
 // Cloudflare bindings (KV, D1, R2…) a SvelteKit app reads from platform.env: outside services and data stores
 const alchemy = alchemyInfra(files, readText);
 const cloudflare = cloudflareBindings(root, files, svelteKitApps(root, files), alchemy.flatMap((a) => a.bindings.map((b) => ({ ...b, config: a.file }))));
+// the files that read each of the stack's bindings, for the infrastructure board
+for (const a of alchemy) for (const b of a.bindings) {
+  const files = [...new Set(cloudflare.extEdges.filter((e) => e.pkg === `cloudflare:${b.kind}.${b.name}`).map((e) => e.from))].sort();
+  if (files.length) b.files = files;
+}
 // Alchemy domain models (Domain.Model, Domain.Aggregate…) declared in code (lib/alchemy.mjs)
 const domain = domainModel(files, readText);
 for (const e of cloudflare.externals) externals.set(e.id, { eco: e.eco, name: e.name, count: e.imports, files: new Set(cloudflare.extEdges.filter((x) => x.pkg === e.id).map((x) => x.from)) });
