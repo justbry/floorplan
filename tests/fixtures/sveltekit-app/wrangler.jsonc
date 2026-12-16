@@ -1,0 +1,8 @@
+// Bindings for the Worker.
+{
+	"name": "notes-app",
+	"main": ".svelte-kit/cloudflare/_worker.js",
+	"kv_namespaces": [{ "binding": "CACHE", "id": "00000000000000000000000000000000" }, { "binding": "NEVER_READ", "id": "11111111111111111111111111111111" }],
+	"d1_databases": [{ "binding": "DB", "database_name": "notes", "database_id": "00000000-0000-0000-0000-000000000000" }],
+	"r2_buckets": [{ "binding": "FILES", "bucket_name": "notes-files" }],
+}

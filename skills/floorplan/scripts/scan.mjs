@@ -20,6 +20,7 @@ import { resolveRoutes, matchCalls, matchWayfinder, inertiaLinks } from './lib/r
 import { nuxtAutoImports } from './lib/nuxt.mjs';
 import { serverlessRoutes } from './lib/serverless.mjs';
 import { edgeFunctionRoutes } from './lib/supabase-functions.mjs';
+import { svelteKitApps, svelteKitLinks, cloudflareBindings } from './lib/sveltekit.mjs';
 
 const args = parseArgs(process.argv.slice(2));
 const unattended = unattendedMode(args);
@@ -188,6 +189,18 @@ routes.push(...serverless.routes);
 // Supabase Edge Functions: each one's address under /functions/v1 (lib/supabase-functions.mjs)
 const edge = edgeFunctionRoutes(files, routes, (p) => { try { return fs.readFileSync(path.join(root, p), 'utf8'); } catch { return ''; } });
 const http = matchCalls(files, routes);
+// SvelteKit: the layout around each screen, and the requests a screen makes to its own load and form actions (lib/sveltekit.mjs)
+const readText = (p) => { try { return fs.readFileSync(path.join(root, p), 'utf8'); } catch { return ''; } };
+const svelteKit = svelteKitLinks(files, routes, readText);
+for (const e of svelteKit.edges) {
+  const k = e.from + '\u0000' + e.to;
+  if (!edgeMap.has(k)) edgeMap.set(k, { ...e, count: 1 });
+}
+http.push(...svelteKit.http);
+// Cloudflare bindings (KV, D1, R2…) a SvelteKit app reads from platform.env: outside services and data stores
+const cloudflare = cloudflareBindings(root, files, svelteKitApps(root, files));
+for (const e of cloudflare.externals) externals.set(e.id, { eco: e.eco, name: e.name, count: e.imports, files: new Set(cloudflare.extEdges.filter((x) => x.pkg === e.id).map((x) => x.from)) });
+extEdges.push(...cloudflare.extEdges.flatMap((e) => Array.from({ length: e.count }, () => ({ from: e.from, pkg: e.pkg }))));
 // Laravel: Wayfinder's named routes and controller actions, and the Inertia page each endpoint opens
 const wayfinderLinks = matchWayfinder(files, routes, (p) => { try { return fs.readFileSync(path.join(root, p), 'utf8'); } catch { return ''; } });
 const inertia = inertiaLinks(files, routes);
@@ -383,6 +396,17 @@ if (serverless.configs.length) {
     for (const t of serverless.triggers.slice(0, 20)) line(`    ${t.name}  ${t.on}${t.what ? ` "${t.what}"` : ''}  ${t.file}:${t.line}`);
     if (serverless.triggers.length > 20) line(`    … ${serverless.triggers.length - 20} more`);
   }
+  line();
+}
+
+const skRoutes = routes.filter((r) => r.framework === 'sveltekit');
+if (skRoutes.length || svelteKit.layouts) {
+  const by = (k) => skRoutes.filter((r) => r.kind === k).length;
+  line(`SVELTEKIT  ${by('server')} endpoint(s) from +server files, ${by('load')} page/layout load(s) as GET, ${by('actions')} form-action POST(s) · ${svelteKit.layouts} screen/layout(s) linked to the layout around them, ${svelteKit.http.length} screen request(s) to their own load or actions`);
+  line();
+}
+if (cloudflare.bindings.length) {
+  line(`CLOUDFLARE BINDINGS  ${cloudflare.bindings.length} read from platform.env (claim them with packages: ["cloudflare:*"]): ${cloudflare.bindings.slice(0, 10).map((b) => `${b.kind}.${b.name}`).join(', ')}${cloudflare.bindings.length > 10 ? ' …' : ''}`);
   line();
 }
 

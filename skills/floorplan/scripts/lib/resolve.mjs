@@ -1,6 +1,7 @@
 // Resolve import specifiers to files in the codebase, or to named external packages.
 import fs from 'node:fs';
 import path from 'node:path';
+import { svelteKitResolver } from './sveltekit.mjs';
 import { readJsonLoose, stripJsonComments, MAX_CONFIG_BYTES } from './common.mjs';
 
 const P = path.posix;
@@ -189,7 +190,13 @@ export function createResolver(root, files) {
     return null;
   };
 
+  // SvelteKit's $lib, $app/*, $env/*, ./$types and the `alias` setting of svelte.config.js (sveltekit.mjs)
+  const svelteKit = files.some((f) => /^svelte\.config\.|\.svelte$|(^|\/)\+(page|layout|server)/.test(P.basename(f.path)) || /^vite\.config\./.test(P.basename(f.path)))
+    ? svelteKitResolver(root, files, tryJsFile) : () => null;
   const resolveJs = (from, spec) => {
+    // Vite's ?raw, ?url and ?inline suffixes ask for the same file in another form
+    if (/^[.$]/.test(spec)) spec = spec.replace(/\?(?:raw|url|inline|worker|sharedworker)\b[^/]*$/, '');
+    if (/\$/.test(spec)) { const kit = svelteKit(from, spec); if (kit) return kit; }
     if (spec.startsWith('.')) {
       const hit = tryJsFile(P.join(P.dirname(from), spec));
       return hit ? { file: hit } : { unresolved: true };

@@ -3,7 +3,7 @@
 import { csRoutePath, csAccess, csAttrNames } from './extract.mjs';
 
 export const routeSegments = (p) => p.split('/').filter(Boolean).map((s) =>
-  /^(<[^>]*>|\{[^}]*\}|:\w+|\[\.{0,3}[^\]]*\]|\*{1,2}|\$\{[^}]*\})$/.test(s) || /\$\{|\{[^}]*\}/.test(s) ? '*' : s);
+  /^(<[^>]*>|\{[^}]*\}|:\w+|\[\[?\.{0,3}[^\]]*\]\]?|\*{1,2}|\$\{[^}]*\})$/.test(s) || /\$\{|\{[^}]*\}/.test(s) ? '*' : s);
 
 const TEST_FILE = /(^|\/)(tests?|__tests__|spec|specs|e2e|fixtures?)\/|\.(test|spec)\.[a-z]+$|(^|\/)test_[^/]*\.py$|_test\.(py|go)$|(^|\/)conftest\.py$/;
 // .NET test projects are folders named like Orders.Api.Tests or Orders.IntegrationTests. Only C# files in
@@ -239,6 +239,11 @@ export function resolveRoutes(files) {
         if (r.method === 'ANY' && wrapsApp(f.path, r.path)) continue;
         // served at its own name, whatever the file's routers are mounted under
         for (const name of exportedAs.get(`${f.path}|${r.handler}`) || [r.handler]) routes.push({ file: f.path, method: r.method, path: '/' + name, line: r.line, handler: name, framework: 'firebase', ...(r.doc ? { doc: r.doc } : {}) });
+        continue;
+      }
+      if (r.framework === 'sveltekit') {
+        // a file's own address: no mounts, prefixes or middleware around it
+        routes.push({ file: f.path, method: r.method, path: r.path, line: r.line, framework: 'sveltekit', ...(r.handler ? { handler: r.handler } : {}), kind: r.kind, ...(r.actions ? { actions: r.actions } : {}), ...(r.prerender ? { prerender: true } : {}) });
         continue;
       }
       if (r.framework === 'laravel') {
