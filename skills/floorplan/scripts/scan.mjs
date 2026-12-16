@@ -20,6 +20,7 @@ import { resolveRoutes, matchCalls, matchWayfinder, inertiaLinks } from './lib/r
 import { nuxtAutoImports } from './lib/nuxt.mjs';
 import { serverlessRoutes } from './lib/serverless.mjs';
 import { edgeFunctionRoutes } from './lib/supabase-functions.mjs';
+import { alchemyInfra, domainModel } from './lib/alchemy.mjs';
 import { svelteKitApps, svelteKitLinks, cloudflareBindings } from './lib/sveltekit.mjs';
 
 const args = parseArgs(process.argv.slice(2));
@@ -198,7 +199,10 @@ for (const e of svelteKit.edges) {
 }
 http.push(...svelteKit.http);
 // Cloudflare bindings (KV, D1, R2…) a SvelteKit app reads from platform.env: outside services and data stores
-const cloudflare = cloudflareBindings(root, files, svelteKitApps(root, files));
+const alchemy = alchemyInfra(files, readText);
+const cloudflare = cloudflareBindings(root, files, svelteKitApps(root, files), alchemy.flatMap((a) => a.bindings.map((b) => ({ ...b, config: a.file }))));
+// Alchemy domain models (Domain.Model, Domain.Aggregate…) declared in code (lib/alchemy.mjs)
+const domain = domainModel(files, readText);
 for (const e of cloudflare.externals) externals.set(e.id, { eco: e.eco, name: e.name, count: e.imports, files: new Set(cloudflare.extEdges.filter((x) => x.pkg === e.id).map((x) => x.from)) });
 extEdges.push(...cloudflare.extEdges.flatMap((e) => Array.from({ length: e.count }, () => ({ from: e.from, pkg: e.pkg }))));
 // Laravel: Wayfinder's named routes and controller actions, and the Inertia page each endpoint opens
@@ -236,6 +240,8 @@ const scan = {
   routes,
   http,
   hosts,
+  ...(alchemy.length ? { infra: { alchemy } } : {}),
+  ...(domain.elements.length ? { domain } : {}),
 };
 fs.mkdirSync(path.dirname(outFile), { recursive: true });
 fs.writeFileSync(outFile, JSON.stringify(scan));
@@ -311,7 +317,7 @@ printTree(tree, '  ', 0);
 line();
 
 // entrypoint candidates
-const ENTRY = /(^|\/)(main|index|app|server|cli|manage|wsgi|asgi|__main__|program|lib)\.(py|ts|tsx|js|mjs|go|rs|java|kt|cs|rb)$|(^|\/)app\/(page|layout)\.(t|j)sx?$|(^|\/)cmd\/[^/]+\/main\.go$|(^|\/)Dockerfile[^/]*$|(^|\/)(docker-compose|compose)\.ya?ml$|(^|\/)(cloudbuild|serverless|vercel|netlify|fly|render|app)\.(ya?ml|json|toml)$/i;
+const ENTRY = /(^|\/)(main|index|app|server|cli|manage|wsgi|asgi|__main__|program|lib)\.(py|ts|tsx|js|mjs|go|rs|java|kt|cs|rb)$|(^|\/)app\/(page|layout)\.(t|j)sx?$|(^|\/)cmd\/[^/]+\/main\.go$|(^|\/)Dockerfile[^/]*$|(^|\/)(docker-compose|compose)\.ya?ml$|(^|\/)(cloudbuild|serverless|vercel|netlify|fly|render|app)\.(ya?ml|json|toml)$|(^|\/)alchemy\.run\.[mc]?[jt]s$/i;
 const entries = scan.files.filter((f) => ENTRY.test(f.path) && f.path.split('/').length <= 5).map((f) => f.path);
 line(`ENTRYPOINT / DEPLOY CANDIDATES (${entries.length})`);
 for (const e of entries.slice(0, 30)) line(`  ${e}`);
@@ -403,6 +409,19 @@ const skRoutes = routes.filter((r) => r.framework === 'sveltekit');
 if (skRoutes.length || svelteKit.layouts) {
   const by = (k) => skRoutes.filter((r) => r.kind === k).length;
   line(`SVELTEKIT  ${by('server')} endpoint(s) from +server files, ${by('load')} page/layout load(s) as GET, ${by('actions')} form-action POST(s) · ${svelteKit.layouts} screen/layout(s) linked to the layout around them, ${svelteKit.http.length} screen request(s) to their own load or actions`);
+  line();
+}
+if (alchemy.length) {
+  for (const a of alchemy) line(`ALCHEMY  ${a.file}: ${a.resources.length} resource(s) (${[...new Set(a.resources.map((r) => r.kind))].slice(0, 8).join(', ')}), ${a.bindings.length} bound to the Worker (${a.bindings.map((b) => `${b.kind}.${b.name}`).join(', ') || 'none'})${a.hosts.length ? `, hostnames ${a.hosts.slice(0, 5).join(', ')}` : ''}`);
+  line();
+}
+if (domain.elements.length) {
+  const n = (k) => domain.elements.filter((e) => e.kind === k).length;
+  for (const m of domain.models) {
+    const of = (k) => m.members.filter((x) => domain.elements.find((e) => e.name === x)?.kind === k).length;
+    line(`DOMAIN MODEL  ${m.name} (${m.file}): ${of('Aggregate')} aggregate(s), ${of('Command')} command(s), ${of('Event')} event(s), ${of('Rejection')} rejection(s), ${of('View')} view(s), ${of('Policy')} polic(ies), ${of('Api')} API(s); ${domain.elements.filter((e) => m.members.includes(e.name)).reduce((a, e) => a + e.rules.filter((r) => ['invariant', 'transition', 'sometimes', 'always'].includes(r.kind)).length, 0) + domain.elements.find((e) => e.name === m.name).rules.length} stated rule(s)`);
+  }
+  if (!domain.models.length) line(`DOMAIN MODEL  ${domain.elements.length} Alchemy domain declaration(s), no Domain.Model (${n('Aggregate')} aggregate(s))`);
   line();
 }
 if (cloudflare.bindings.length) {

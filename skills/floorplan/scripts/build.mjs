@@ -599,6 +599,8 @@ const graph = {
   flows: outFlows,
   tour: outTour,
   ...(outRecent?.items.length ? { recent: outRecent } : {}),
+  ...(scan.infra ? { infra: scan.infra } : {}),
+  ...(scan.domain ? { domain: scan.domain } : {}),
 };
 // extension hooks, computed from the finished graph plus the raw scan
 // a blueprint has no code to check, so its Health is a design review of the plan (computed after screens)

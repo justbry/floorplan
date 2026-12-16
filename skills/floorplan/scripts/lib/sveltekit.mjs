@@ -345,7 +345,7 @@ function wranglerBindings(text, isToml) {
   return out;
 }
 
-const KIND_WORDS = Object.fromEntries([...BINDING_KINDS.map(([, k, w]) => [k, w]), ['AI', 'Workers AI'], ['Browser', 'a browser']]);
+const KIND_WORDS = Object.fromEntries([...BINDING_KINDS.map(([, k, w]) => [k, w]), ['AI', 'Workers AI'], ['Browser', 'a browser'], ['Email', 'outgoing email']]);
 
 /**
  * The Cloudflare bindings a SvelteKit app (adapter-cloudflare) reads from `platform.env`, as outside services:
@@ -353,7 +353,7 @@ const KIND_WORDS = Object.fromEntries([...BINDING_KINDS.map(([, k, w]) => [k, w]
  * `cloudflare:<Kind>.<NAME>`, linked from the files that use it, so a part of the map can claim `cloudflare:*`.
  * @returns { externals: [{ id, eco, name, imports, files }], extEdges: [{ from, pkg, count }], bindings: [{ name, kind, config, files }] }
  */
-export function cloudflareBindings(root, files, apps) {
+export function cloudflareBindings(root, files, apps, extra = []) {
   const out = { externals: [], extEdges: [], bindings: [] };
   if (!apps.length) return out;
   const configs = files.filter((f) => WRANGLER.test(f.path));
@@ -365,6 +365,11 @@ export function cloudflareBindings(root, files, apps) {
       const cdir = posix.dirname(c.path) === '.' ? '' : posix.dirname(c.path);
       if (cdir !== app.dir && !(cdir === '' && app.dir)) continue;
       for (const b of wranglerBindings(readText(root, c.path), /\.toml$/.test(c.path))) if (!known.has(b.name)) known.set(b.name, { kind: b.kind, config: c.path });
+    }
+    // bindings an Alchemy stack (alchemy.run.ts) gives the Worker, for what no wrangler config lists
+    for (const b of extra) {
+      const cdir = posix.dirname(b.config) === '.' ? '' : posix.dirname(b.config);
+      if ((cdir === app.dir || cdir === '' || app.dir.startsWith(cdir + '/')) && !known.has(b.name)) known.set(b.name, { kind: b.kind, config: b.config });
     }
     // app.d.ts: `interface Platform { env: { DB: D1Database; SITES: KVNamespace } }`
     const types = files.filter((f) => under(f.path) && /(?:^|\/)app\.d\.ts$/.test(f.path));
