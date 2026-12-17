@@ -3,8 +3,9 @@
 // events and rejections, views, APIs and the rules they state, in the scan, the summary and graph.json.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import path from 'node:path';
-import { lib, makeProject, run, readJson, readGraph, cleanup } from './helpers.mjs';
+import { SKILL, lib, makeProject, run, readJson, readGraph, cleanup } from './helpers.mjs';
 
 const { alchemyStack, domainModel } = await lib('alchemy.mjs');
 
@@ -113,6 +114,9 @@ test('bindings code reads from platform.env are outside services of the app, eve
   assert.ok(graph.links.some((l) => l.b === 'n:cloudflare' && l.a === 'f:src/routes/api/files/+server.ts'));
   assert.equal(scan.infra.alchemy[0].file, 'alchemy.run.ts');
   assert.equal(graph.infra.alchemy[0].bindings.length, 4);
+  // the files that read each binding, for the infrastructure board
+  const b = Object.fromEntries(graph.infra.alchemy[0].bindings.map((x) => [x.name, x.files]));
+  assert.deepEqual(b, { FILES: ['src/routes/api/files/+server.ts'], NOTES: ['src/routes/api/notes/+server.ts'], HOOKS: ['src/routes/api/notes/+server.ts'], CACHE: undefined });
 });
 
 test('alchemy.run.ts is a deploy entry point', () => {
@@ -157,4 +161,14 @@ test('a project with neither leaves scan.json and graph.json without them', () =
     assert.ok(!('domain' in readJson(path.join(plain, 'floorplan', '.cache', 'scan.json'))));
     assert.ok(!('infra' in readGraph(plain)) && !('domain' in readGraph(plain)));
   } finally { cleanup(plain); }
+});
+
+test('the viewer carries the domain and infrastructure boards, and only a page whose graph has that data shows their buttons', () => {
+  const html = fs.readFileSync(path.join(root, 'floorplan', 'index.html'), 'utf8');
+  assert.match(html, /ui\/35-domain\.js/);
+  assert.match(html, /editorUrl, *\n?/);
+  const ui = fs.readFileSync(path.join(SKILL, 'assets', 'ui', '35-domain.js'), 'utf8');
+  assert.match(ui, /if \(!elements\.length && !stacks\.length\) return;/);
+  assert.match(ui, /if \(elements\.length\) \{[\s\S]*btn-domain/);
+  assert.match(ui, /if \(stacks\.length\) \{[\s\S]*btn-infra/);
 });

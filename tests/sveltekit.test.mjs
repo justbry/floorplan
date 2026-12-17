@@ -291,3 +291,21 @@ test('reading endpoints that hold nothing private are public on purpose; ones th
   });
   assert.deepEqual(r.open.sort(), ['GET /api/me', 'GET /api/rows']);
 });
+
+// ---------- review findings: what a hooks check covers, and where a handler ends ----------
+const healthOf = (files) => {
+  const r = makeProject({ 'package.json': '{"name":"a","devDependencies":{"@sveltejs/kit":"2"}}', 'svelte.config.js': 'export default {};', ...files }, { arch: { project: { name: 'a', summary: 'x' }, nodes: [{ id: 'app', label: 'App', kind: 'service', summary: 'x', paths: ['**'] }] } });
+  try { run('scan.mjs', r); run('build.mjs', r, '--no-claude-md'); return openEndpoints(readGraph(r)); } finally { cleanup(r); }
+};
+const POST_SAVE = 'import { json } from "@sveltejs/kit";\nexport const POST = async ({ request }) => json(await request.json());\n';
+
+test('a hooks check that skips some paths covers the others only, never the skipped ones', () => {
+  const hooks = `import { redirect } from '@sveltejs/kit';\nexport const handle = async ({ event, resolve }) => {\n  if (event.url.pathname.startsWith('/api/webhooks')) return resolve(event);\n  if (!event.locals.user) throw redirect(303, '/login');\n  return resolve(event);\n};\n`;
+  const open = healthOf({ 'src/hooks.server.ts': hooks, 'src/routes/api/webhooks/in/+server.ts': POST_SAVE, 'src/routes/api/notes/+server.ts': POST_SAVE });
+  assert.ok(open.includes('POST /api/webhooks/in'));
+});
+
+test('a login check written below a handler is not that handler\'s check', () => {
+  const file = `import { json } from '@sveltejs/kit';\nexport const POST = async ({ request }) => json(await request.json());\n\nfunction requireUser(event) {\n  if (!event.locals.user) throw new Error('no');\n}\n`;
+  assert.deepEqual(healthOf({ 'src/routes/api/notes/+server.ts': file }), ['POST /api/notes']);
+});
