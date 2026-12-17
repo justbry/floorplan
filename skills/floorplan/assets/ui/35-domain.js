@@ -83,6 +83,8 @@
     box.querySelector('.dm-scroll').focus({ preventScroll: true });
     return { grid: box.querySelector('.dm-scroll'), side: box.querySelector('.dm-side') };
   };
+  // the details column is rebuilt on each click, which drops focus from the button clicked; Escape must still reach the board
+  const keepFocus = (grid) => { if (!root.contains(document.activeElement)) grid.focus({ preventScroll: true }); };
   const fileActions = (file, line) => {
     const url = SC.editorUrl && SC.editorUrl(file, line);
     return `<div class="dm-acts">${url ? `<a class="btn soft" href="${hk(url)}">${SC.iconI('open')}Open in editor</a>` : ''}${SC.exists('f:' + file) ? `<button class="btn soft" data-dm-map="${hk(file)}">${SC.iconI('file')}Show on the map</button>` : ''}</div>`;
@@ -131,7 +133,7 @@
       (cmds.length ? cmds : [null]).forEach((c, i) => {
         const ev = c ? only(targets(c, 'events')) : [], rj = c ? only(targets(c, 'rejects')) : [];
         for (const x of [agg, c, ...ev, ...rj]) if (x) used.add(x.name);
-        out.push(`<div class="dm-cell">${agg && i === 0 ? card(agg, agg.doc ? '' : '') : ''}</div><div class="dm-cell">${c ? card(c) : ''}</div><div class="dm-cell">${ev.map((x) => card(x)).join('')}</div><div class="dm-cell">${rj.map((x) => card(x)).join('')}</div>`);
+        out.push(`<div class="dm-cell">${agg && i === 0 ? card(agg) : ''}</div><div class="dm-cell">${c ? card(c) : ''}</div><div class="dm-cell">${ev.map((x) => card(x)).join('')}</div><div class="dm-cell">${rj.map((x) => card(x)).join('')}</div>`);
       });
       return out.join('');
     };
@@ -183,6 +185,7 @@
       ${where(str(e.file), e.line)}`;
     side.querySelectorAll('button.dm-li[data-n]').forEach((b) => b.onclick = () => pick(b.dataset.n, grid, side));
     bindActions(side);
+    keepFocus(grid);
   }
 
   if (elements.length) {
@@ -269,6 +272,7 @@
     const jump = (attr, k) => side.querySelectorAll(`[${attr}]`).forEach((b) => b.onclick = () => { infraPicked = [k, b.getAttribute(attr)]; infraPick(s, grid, side, k, b.getAttribute(attr)); });
     jump('data-go-b', 'b'); jump('data-go-r', 'r'); jump('data-go-f', 'f');
     bindActions(side);
+    keepFocus(grid);
   }
 
   if (stacks.length) {

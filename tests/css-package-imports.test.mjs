@@ -17,6 +17,7 @@ before(() => {
       `@import "sibling.css";`,
       `@import url("https://fonts.example.test/x.css");`,
       `@import "missing-thing/x.css";`,
+      `@import "generated.css";`,
     ].join('\n'),
     'src/local.css': `a { color: red; }`,
     'src/sibling.css': `b { color: blue; }`,
@@ -45,7 +46,7 @@ test('a file beside the stylesheet still wins, and a look-alike by name elsewher
 test('Sass partials stay files, and a bare Sass name that is no file is not made a package', () => {
   assert.ok(importsOf('src/styles.scss').includes('src/_variables.scss'));
   const ext = scan.externals.map((e) => e.name);
-  assert.ok(!ext.includes('variables') && !ext.includes('sass:math'));
+  assert.ok(!ext.includes('generated.css') && !ext.includes('variables') && !ext.includes('sass:math'));
 });
 
 test('nothing in the stylesheet is reported unresolved except a URL', () => {

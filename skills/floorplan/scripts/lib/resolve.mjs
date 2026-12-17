@@ -564,7 +564,7 @@ export function createResolver(root, files) {
       const name = spec.startsWith('@') ? parts.slice(0, 2).join('/') : parts[0];
       // a Sass `@use "variables"` is a partial that wasn't found, not a package: a package is scoped or has a path in it
       const plain = /\.(?:scss|sass|less)$/.test(from);
-      if (/^(?:@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*$/i.test(name) && (spec.startsWith('@') || parts.length > 1 || !plain)) return { external: name, eco: 'npm' };
+      if (/^(?:@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*$/i.test(name) && !(parts.length === 1 && /\.(?:css|scss|sass|less)$/i.test(name)) && (spec.startsWith('@') || parts.length > 1 || !plain)) return { external: name, eco: 'npm' };
     }
     return old();
   };
