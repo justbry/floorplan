@@ -1973,6 +1973,28 @@ export function buildHealth({ graph, scan, arch, root }) {
     if (PUBLIC_FILE_PATH.test(r.p) || isListed(repo, r.p) || fnd.publicResponse) return true;
     return !!fnd.nextGet && (marksPublic(r.f) || readsNothingPrivate(r.f, /\[/.test(r.p)));
   };
+  // "Public on purpose": a comment above the route (or on its line) says the endpoint is open by design, e.g.
+  // `// Public: the invite token is the capability` or `/** @public intentionally public */`. Its reason is kept.
+  const PUBLIC_MARK = /(?:^|[\s*/#])@public\b(?!\s*\()|public\s+on\s+purpose|intentionally\s+(?:public|open)|public\s+by\s+design|^\s*(?:\/\/+|#+|\/?\*+|--)\s*public\s*(?:[(:—–]|\s-\s)/im;
+  const publicOnPurpose = (r) => {
+    if (!r.f || !r.l) return null;
+    const lines = readSource(r.f).split('\n');
+    // file-based routes (Next.js, SvelteKit) report the file's first line: the handler is the exported GET / POST
+    const handlerAt = /^[A-Z]+$/.test(r.m) ? lines.findIndex((l) => new RegExp(`^\\s*export\\s+(?:async\\s+)?(?:function|const)\\s+${r.m}\\b`).test(l)) : -1;
+    const at = handlerAt >= 0 ? handlerAt : Math.min(r.l, lines.length) - 1;
+    const block = [];
+    if (PUBLIC_MARK.test(lines[at] || '') && /(\/\/|#|\/\*)/.test(lines[at])) block.push(lines[at]);
+    for (let k = at - 1, seen = 0; k >= 0 && seen < 12; k--, seen++) {
+      const t = lines[k].trim();
+      if (!t) continue;
+      if (/^(\/\/|#|\/?\*|--|@\w|\*\/)/.test(t) || /\*\/\s*$/.test(t)) block.unshift(lines[k]); else break;
+    }
+    const text = block.join('\n');
+    if (!PUBLIC_MARK.test(text)) return null;
+    const why = block.map((l) => l.trim().replace(/^(\/\/+|#+|\/?\*+|--)\s?/, '').replace(/\*\/\s*$/, '').trim()).filter((l) => l && !/^@\w+\s*$/.test(l)).join(' ').replace(/\s+/g, ' ').slice(0, 200);
+    return why || 'marked public in a comment';
+  };
+  const publicMarked = [];
   const perRepo = new Map(); // repo -> { guarded, open: [], guardCounts }
   const appWide = new Map(); // `${file}|${line}` -> an app-wide check and how many endpoints only it protects
   graph.routes.forEach((r, i) => {
@@ -2021,6 +2043,8 @@ export function buildHealth({ graph, scan, arch, root }) {
       return;
     }
     if (r.m === 'OPTIONS' || r.m === 'HEAD' || fnd.notAllowed || fnd.guest || fnd.quiet) return;
+    const why = publicOnPurpose(r);
+    if (why) { publicMarked.push({ item: 'r:' + i, why }); return; }
     // webhook receivers: by URL, or a webhook-ish handler in a webhook file (not that file's admin endpoints)
     const webhook = (WEBHOOK_PATH.test(r.p) && !WEBHOOK_ADMIN.test(r.p)) || (/webhook|hooks?\//i.test(r.f) && /webhook|hook|notify|event|ingress|pubsub|callback|receive|inbound/i.test(r.h || '') && !/create|list|manage|register|delete|test|setup|sync/i.test((r.h || '') + r.p));
     if (webhook && fnd.signed) return;
@@ -2219,14 +2243,14 @@ export function buildHealth({ graph, scan, arch, root }) {
   const summary = { high: 0, medium: 0, low: 0 };
   for (const i of kept) summary[i.severity]++;
   // appWide: [{ repo?, name, file, line, endpoints }], the app-wide checks some endpoints count as protected by alone
-  return { summary, issues: kept, ...(appWide.size ? { appWide: [...appWide.values()] } : {}), checked: whatWasChecked({ graph, scan, perRepo, live, usesSupabase, supabaseTables, firebaseFiles, findings }) };
+  return { summary, issues: kept, ...(appWide.size ? { appWide: [...appWide.values()] } : {}), ...(publicMarked.length ? { publicOnPurpose: publicMarked } : {}), checked: whatWasChecked({ graph, scan, perRepo, live, usesSupabase, supabaseTables, firebaseFiles, findings, publicCount: publicMarked.length }) };
 }
 
 // ---------- what was checked ----------
 // A clean Health panel means something only if each check had something to look at, so every check says what it
 // read, or that it found nothing to read. `loud` marks the gaps that matter: the code looks like it runs a server
 // (or uses Supabase) but the scan found nothing for the check to look at.
-function whatWasChecked({ graph, scan, perRepo, live, usesSupabase, supabaseTables, firebaseFiles, findings }) {
+function whatWasChecked({ graph, scan, perRepo, live, usesSupabase, supabaseTables, firebaseFiles, findings, publicCount = 0 }) {
   const out = [];
   const add = (check, label, checked, text, loud) => out.push({ check, label, checked, text, ...(loud ? { loud: true } : {}) });
 
@@ -2239,9 +2263,9 @@ function whatWasChecked({ graph, scan, perRepo, live, usesSupabase, supabaseTabl
     if (sv) servers.push({ file: f.path, what: `it ${sv.how || 'calls'} ${sv.what}` });
     else if (/(^|\/)supabase\/functions\/[^/]+\/index\.[jt]s$/.test(f.path)) servers.push({ file: f.path, what: 'it’s a Supabase Edge Function' });
   }
-  if (checkedRoutes) add('endpoints', 'Endpoint sign-in', true, found > checkedRoutes
+  if (checkedRoutes) add('endpoints', 'Endpoint sign-in', true, (found > checkedRoutes
     ? `checked ${checkedRoutes} of the ${found} endpoints found (the others are set up in a way Floorplan can’t check yet, or belong to scripts and tests)`
-    : `checked ${plural(checkedRoutes, 'endpoint')}`);
+    : `checked ${plural(checkedRoutes, 'endpoint')}`) + (publicCount ? `; ${publicCount} marked public on purpose in a comment, so not flagged` : ''));
   else if (found) add('endpoints', 'Endpoint sign-in', false, `not checked: ${plural(found, 'endpoint')} found, but set up in a way Floorplan can’t check for a login yet`);
   else if (servers.length) add('endpoints', 'Endpoint sign-in', false, `not checked: no endpoints found, but ${servers[0].file} looks like it runs a server (${servers[0].what})${servers.length > 1 ? `, and so ${servers.length === 2 ? 'does 1 other file' : `do ${servers.length - 1} other files`}` : ''}. Its endpoints may be set up in a way Floorplan doesn’t recognise yet, so nothing checked whether they need a login.`, true);
   else add('endpoints', 'Endpoint sign-in', false, 'not checked: no endpoints found. If your app has a server, it may use a setup Floorplan doesn’t recognise yet.');
