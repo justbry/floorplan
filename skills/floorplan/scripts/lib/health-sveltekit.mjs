@@ -57,13 +57,16 @@ function hooksGuard(src) {
     /headers\s*\.\s*get\s*\(\s*["'`]authorization["'`]\s*\)|\bbearer\b/gi,
   ];
   for (const re of patterns) for (const m of text.matchAll(re)) {
-    const after = text.slice(m.index, m.index + 500);
+    // the rejection has to come before the request is let through, not from some later, unrelated redirect
+    const after = text.slice(m.index, m.index + 500).split(/\bresolve\s*\(/)[0];
     if (!/(?:^|[^\w$.])(?:redirect\s*\(|error\s*\(\s*40[13]\b)|status\s*:\s*40[13]\b|new\s+Response\s*\([^)]{0,200}\b40[13]\b/.test(after)) continue;
     const line = text.slice(0, m.index).split('\n').length;
     // a check on some paths only: guard what those paths cover (and nothing, when they can't be read)
     const before = text.slice(Math.max(0, m.index - 700), m.index);
     const scoped = /pathname|routeId|\burl\b|\bpath\b/.test(before) && /\bif\s*\(/.test(before);
     if (!scoped) return { line, prefixes: null };
+    // paths that are let through before the check (or tested with `!`) are the ones it does NOT cover: say nothing about the rest
+    if (/!\s*[\w$.()]*(?:startsWith|includes|test)\s*\(|!==?\s*["'`]\/|return\s+(?:await\s+)?resolve\s*\(/.test(before)) return { line, prefixes: [] };
     const prefixes = new Set();
     for (const p of before.matchAll(/startsWith\s*\(\s*["'`](\/[^"'`]*)["'`]|[!=]==?\s*["'`](\/[^"'`]*)["'`]|\^\s*\\?\/([\w-]+)/g)) prefixes.add(p[1] || p[2] || '/' + p[3]);
     if (prefixes.size) return { line, prefixes: [...prefixes] };
@@ -133,7 +136,10 @@ export function svelteKitHealth({ routes, files, edges, read, patterns }) {
       const next = lineStarts.find((l) => l > r.line) || lines.length + 1;
       const head = lines[r.line - 1] || '';
       // `export { handler as POST }` points at the export line, the code is elsewhere in the file
-      const body = /^\s*export\s*\{/.test(head) ? src : lines.slice(r.line - 1, Math.min(next - 1, r.line + 399)).join('\n');
+      // a handler ends where the next top-level declaration starts, so a helper written below it is not its own check
+      let end = Math.min(next - 1, r.line + 399);
+      for (let k = r.line; k < end; k++) if (/^(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function\b|const\b|let\b|class\b)/.test(lines[k])) { end = k; break; }
+      const body = /^\s*export\s*\{/.test(head) ? src : lines.slice(r.line - 1, end).join('\n');
       const own = checksCaller(body, patterns.inline);
       let via = own, guard = null, signed = patterns.signature.test(body);
       const seen = new Set();
