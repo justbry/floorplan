@@ -599,6 +599,8 @@ const graph = {
   flows: outFlows,
   tour: outTour,
   ...(outRecent?.items.length ? { recent: outRecent } : {}),
+  ...(scan.infra ? { infra: scan.infra } : {}),
+  ...(scan.domain ? { domain: scan.domain } : {}),
 };
 // extension hooks, computed from the finished graph plus the raw scan
 // a blueprint has no code to check, so its Health is a design review of the plan (computed after screens)
@@ -680,6 +682,7 @@ if (healthChecked.length) {
   for (const c of healthChecked) report.push(`  ${c.loud ? '!' : c.checked ? '✓' : '·'} ${c.label}: ${c.text}`);
 }
 // what "no open endpoints" rests on, when an app-wide check is all that protects some of them
+for (const m of graph.health?.publicOnPurpose || []) { const r = graph.routes[+m.item.slice(2)]; if (r) report.push(`PUBLIC ON PURPOSE  ${r.m} ${r.p} (${r.f}:${r.l}): ${m.why}`); }
 for (const g of graph.health?.appWide || []) report.push(`APP-WIDE CHECK  ${g.name} (${g.file}:${g.line}) is the only login check Health saw on ${g.endpoints} endpoint${g.endpoints === 1 ? '' : 's'}`);
 if (graph.screens?.length) report.push(`SCREENS  ${graph.screens.length} detected`);
 report.push(graph.recent

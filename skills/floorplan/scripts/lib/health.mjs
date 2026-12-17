@@ -12,6 +12,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { git, compileGlob, blockComments, blankBlockComments, forwardIndexOf, callArgs } from './common.mjs';
+import { svelteKitHealth, coversRoute } from './health-sveltekit.mjs';
 import { csRoutes, csCors, csStripeEvents, csStripeVerified, csBuildContext, csFinding } from './health-csharp.mjs';
 import { stripPhp, phpBare, phpBrackets, phpBudget, phpParts, phpSplit, phpStr, phpArrayBody, phpNamed, phpPairs } from './extract.mjs';
 
@@ -429,7 +430,7 @@ const NEXT_STATIC = /\bdynamic\s*=\s*['"]force-static['"]|export\s+const\s+reval
 // API routes from a library that checks access itself: Payload CMS generates these and applies its collections' access rules
 const SELF_CHECKING_ROUTES = /from\s+['"]@payloadcms\/next\/routes['"]/;
 // Where a Next.js GET could get something worth protecting from: a data store, the caller's session, or a server-side secret
-const READS_PRIVATE = /\b(?:prisma\w*|drizzle\w*|mongoose|mongodb|sequelize|typeorm|knex|kysely|supabase|firestore|firebase-admin|firebase\/\w+|dynamodb|redis|upstash|postgres|pg|mysql2?|sqlite3?|payload\w*|neon|turso|libsql)\b|\bdb\s*[.(]|\bdatabase\s*\.|\.(?:findMany|findUnique|findFirst|findOne|findAll|query|execute)\s*\(|\bcookies\s*\(|\bgetServerSession\b|\.session\b|\breq(?:uest)?\.(?:user|auth)\b|process\.env\.(?!NEXT_PUBLIC_|NODE_ENV\b|VERCEL|PUBLIC_|SITE_URL\b|BASE_URL\b|APP_URL\b)\w+/i;
+const READS_PRIVATE = /\b(?:prisma\w*|drizzle\w*|mongoose|mongodb|sequelize|typeorm|knex|kysely|supabase|firestore|firebase-admin|firebase\/\w+|dynamodb|redis|upstash|postgres|pg|mysql2?|sqlite3?|payload\w*|neon|turso|libsql)\b|\bdb\s*[.(]|\bdatabase\s*\.|\.(?:findMany|findUnique|findFirst|findOne|findAll|query|execute)\s*\(|\bcookies\s*\(|\bgetServerSession\b|\.session\b|\breq(?:uest)?\.(?:user|auth)\b|process\.env\.(?!NEXT_PUBLIC_|NODE_ENV\b|VERCEL|PUBLIC_|SITE_URL\b|BASE_URL\b|APP_URL\b)\w+|\bplatform\??\.env\b|\$env\/(?:static|dynamic)\/private\b|\blocals\b/i;
 const READS_FILES = /\b(?:readFile(?:Sync)?|createReadStream|readdir(?:Sync)?)\b/;
 // Helpers around a route that don't feed what it returns
 const NOT_ITS_DATA = /(^|\/)[^/]*(rate-?limit|limiter|logger|logging|metrics|telemetry|sentry|analytics)[^/]*$/i;
@@ -1063,7 +1064,7 @@ function findPublicEnv(src, f, out) {
 // Stripe: code that acts on payment events. Without checking Stripe's signature first, anyone can send
 // a fake "payment succeeded" event to the webhook address.
 const STRIPE_EVENT = /(?:\bcase\s*|[!=]==?\s*)["'](checkout\.session\.(?:completed|async_payment_succeeded)|payment_intent\.succeeded|invoice\.(?:paid|payment_succeeded|payment_failed)|customer\.subscription\.(?:created|updated|deleted)|charge\.(?:succeeded|refunded))["']/g;
-const STRIPE_VERIFIED = /constructEvent(?:Async)?\s*\(|construct_event\s*\(|verifyHeader|verify_header|events\.retrieve\s*\(|Event\.retrieve\s*\(/;
+const STRIPE_VERIFIED = /constructEvent(?:Async)?\s*\(|construct_event\s*\(|verifyHeader|verify_header|events\.retrieve\s*\(|Event\.retrieve\s*\(|(?<![\w$.])verify\w*(?:Stripe|Webhook)\w*Signature\w*\s*\(|(?<![\w$.])verifyStripe\w*\s*\(/;
 
 function findStripeWebhook(src, f, out) {
   if (!/stripe/i.test(src)) return;
@@ -1373,7 +1374,14 @@ export function buildHealth({ graph, scan, arch, root }) {
   const lineage = (id) => { const out = []; let n = nodeById.get(id); while (n) { out.push(n); n = n.parent ? nodeById.get(n.parent) : null; } return out; };
   const kinds = (id) => lineage(id).map((n) => n.kind);
   const isFrontend = (p) => { const f = fileByPath.get(p); return !!f && kinds(f.n).includes('ui'); };
-  const nameOf = (p) => fileByPath.get(p)?.name || p.split('/').pop();
+  // a SvelteKit route file is named by its folder (api/checkout/webhook), as every one of them is called +server
+  const routeName = (p) => {
+    const m = /(?:^|\/)routes\/(?:(.*)\/)?\+(server|page\.server|layout\.server)\.\w+$/.exec(p);
+    if (!m) return null;
+    const where = m[1] || 'the home page';
+    return m[2] === 'server' ? where : m[2] === 'page.server' ? `${where} page` : `${where} layout`;
+  };
+  const nameOf = (p) => routeName(p) || fileByPath.get(p)?.name || p.split('/').pop();
   const label = (id) => nodeById.get(id)?.label || id;
   // Files outside the map (config, .env, Firebase rules) point at the module that owns their folder, or
   // failing that the most specific part of the map whose paths name them.
@@ -1916,6 +1924,11 @@ export function buildHealth({ graph, scan, arch, root }) {
     if (SIGNATURE_CHECK.test(body)) rec.signed = true;
     routeFinding.set(`${r.file}|${r.line}|${r.method}|${r.path}`, rec);
   }
+  // SvelteKit: a handler's own checks (event.locals, a bearer token, a signature, or a helper that does one) and
+  // the checks in hooks.server.ts that turn callers away for the whole app (lib/health-sveltekit.mjs)
+  const svelteKit = svelteKitHealth({ routes: scan.routes || [], files: scan.files, edges: scan.edges || [], read: readSource, patterns: { inline: INLINE_CHECK, signature: SIGNATURE_CHECK, publicResponse: PUBLIC_RESPONSE } });
+  for (const [key, rec] of svelteKit.findings) routeFinding.set(key, rec);
+  for (const g of svelteKit.guards) { const repo = scanByPath.get(g.file)?.repo ?? ''; if (!globalGuards.has(repo)) globalGuards.set(repo, []); globalGuards.get(repo).push(g); }
   const published = new Map(); // repo -> addresses it lists for crawlers and AI tools
   for (const f of scan.files) {
     if (!LISTING_FILE.test(f.path) || TEST_FILE.test(f.path) || EXAMPLE_FILE.test(f.path)) continue;
@@ -1933,7 +1946,7 @@ export function buildHealth({ graph, scan, arch, root }) {
   };
   const importsOf = new Map();
   for (const l of graph.links) if (l.a !== l.b && l.a.startsWith('f:') && l.b.startsWith('f:')) { const a = l.a.slice(2); if (!importsOf.has(a)) importsOf.set(a, new Set()); importsOf.get(a).add(l.b.slice(2)); }
-  const PROJECT_IMPORT = /\bfrom\s+['"](?:\.{1,2}\/|@\/|~\/|#)|\bimport\s*\(\s*['"](?:\.{1,2}\/|@\/|~\/|#)|\brequire\(\s*['"](?:\.{1,2}\/|@\/|~\/|#)/g;
+  const PROJECT_IMPORT = /\bfrom\s+['"](?:\.{1,2}\/|@\/|~\/|#|\$lib\/)|\bimport\s*\(\s*['"](?:\.{1,2}\/|@\/|~\/|#|\$lib\/)|\brequire\(\s*['"](?:\.{1,2}\/|@\/|~\/|#)/g;
   /** A Next.js route file whose code, and everything it imports, shows no data store, session or server secret. */
   const readsNothingPrivate = (file, dynamic) => {
     const seen = new Set([file]), queue = [file];
@@ -1960,6 +1973,28 @@ export function buildHealth({ graph, scan, arch, root }) {
     if (PUBLIC_FILE_PATH.test(r.p) || isListed(repo, r.p) || fnd.publicResponse) return true;
     return !!fnd.nextGet && (marksPublic(r.f) || readsNothingPrivate(r.f, /\[/.test(r.p)));
   };
+  // "Public on purpose": a comment above the route (or on its line) says the endpoint is open by design, e.g.
+  // `// Public: the invite token is the capability` or `/** @public intentionally public */`. Its reason is kept.
+  const PUBLIC_MARK = /(?:^|[\s*/#])@public\b(?!\s*\()|public\s+on\s+purpose|intentionally\s+(?:public|open)|public\s+by\s+design|^\s*(?:\/\/+|#+|\/?\*+|--)\s*public\s*(?:[(:—–]|\s-\s)/im;
+  const publicOnPurpose = (r) => {
+    if (!r.f || !r.l) return null;
+    const lines = readSource(r.f).split('\n');
+    // file-based routes (Next.js, SvelteKit) report the file's first line: the handler is the exported GET / POST
+    const handlerAt = /^[A-Z]+$/.test(r.m) ? lines.findIndex((l) => new RegExp(`^\\s*export\\s+(?:async\\s+)?(?:function|const)\\s+${r.m}\\b`).test(l)) : -1;
+    const at = handlerAt >= 0 ? handlerAt : Math.min(r.l, lines.length) - 1;
+    const block = [];
+    if (PUBLIC_MARK.test(lines[at] || '') && /(\/\/|#|\/\*)/.test(lines[at])) block.push(lines[at]);
+    for (let k = at - 1, seen = 0; k >= 0 && seen < 12; k--, seen++) {
+      const t = lines[k].trim();
+      if (!t) continue;
+      if (/^(\/\/|#|\/?\*|--|@\w|\*\/)/.test(t) || /\*\/\s*$/.test(t)) block.unshift(lines[k]); else break;
+    }
+    const text = block.join('\n');
+    if (!PUBLIC_MARK.test(text)) return null;
+    const why = block.map((l) => l.trim().replace(/^(\/\/+|#+|\/?\*+|--)\s?/, '').replace(/\*\/\s*$/, '').trim()).filter((l) => l && !/^@\w+\s*$/.test(l)).join(' ').replace(/\s+/g, ' ').slice(0, 200);
+    return why || 'marked public in a comment';
+  };
+  const publicMarked = [];
   const perRepo = new Map(); // repo -> { guarded, open: [], guardCounts }
   const appWide = new Map(); // `${file}|${line}` -> an app-wide check and how many endpoints only it protects
   graph.routes.forEach((r, i) => {
@@ -1978,9 +2013,10 @@ export function buildHealth({ graph, scan, arch, root }) {
     // an ASP.NET Core fallback policy guards its own project (the .csproj folder), and nothing else guards C# endpoints
     const csRoute = /\.cs$/.test(r.f);
     const global = (globalGuards.get(repo) || []).find((g) => ((g.framework === 'flask' || g.framework === 'fastapi') && /\.py$/.test(r.f))
-      || (g.framework === 'express' && !csRoute) || (g.framework === 'next' && !csRoute && fnd.fn === r.m)
+      || (g.framework === 'express' && !csRoute && !fnd.sveltekit) || (g.framework === 'next' && !csRoute && fnd.fn === r.m)
       || (g.framework === 'aspnet' && csRoute && cs.projectOf(g.file) === cs.projectOf(r.f))
-      || (g.framework === 'nest' && fnd.nest && !fnd.nestPublic));
+      || (g.framework === 'nest' && fnd.nest && !fnd.nestPublic)
+      || (fnd.sveltekit && coversRoute(g, r)));
     // an unrecognised decorator that turns out to be an auth wrapper defined elsewhere in the project
     const viaWrapper = !fnd.via && fnd.decos?.find((d) => guardDefs.get(d)?.some((g) => (g.file.split('/')[0] === r.f.split('/')[0])));
     const mounted = !fnd.via && mountGuard.get(`${r.f}|${r.l}|${r.m}`);
@@ -2007,6 +2043,8 @@ export function buildHealth({ graph, scan, arch, root }) {
       return;
     }
     if (r.m === 'OPTIONS' || r.m === 'HEAD' || fnd.notAllowed || fnd.guest || fnd.quiet) return;
+    const why = publicOnPurpose(r);
+    if (why) { publicMarked.push({ item: 'r:' + i, why }); return; }
     // webhook receivers: by URL, or a webhook-ish handler in a webhook file (not that file's admin endpoints)
     const webhook = (WEBHOOK_PATH.test(r.p) && !WEBHOOK_ADMIN.test(r.p)) || (/webhook|hooks?\//i.test(r.f) && /webhook|hook|notify|event|ingress|pubsub|callback|receive|inbound/i.test(r.h || '') && !/create|list|manage|register|delete|test|setup|sync/i.test((r.h || '') + r.p));
     if (webhook && fnd.signed) return;
@@ -2081,7 +2119,7 @@ export function buildHealth({ graph, scan, arch, root }) {
         id: 'open-endpoints:' + file, kind: 'unprotected-endpoint', severity: sev,
         title: writes.length ? `Anyone could change data through ${nameOf(file)}` : hooks.length ? `Anyone could send fake events to ${nameOf(file)}` : `Anyone could read data from ${nameOf(file)}`,
         detail: [
-          parts.length ? `${file.split('/').pop()} has ${parts.join(' and ')} with no login check, so anyone who finds the address can use ${nOpen === 1 ? 'it' : 'them'}${fileGuarded > 0 ? ` (${sv(fileGuarded, 'other endpoint', 'other endpoints')} in the same file ${fileGuarded === 1 ? 'is' : 'are'} protected)` : ''}. If ${nOpen === 1 ? 'it is' : 'some are'} meant to be public, that's fine; otherwise ${nOpen === 1 ? 'it needs' : 'they need'} a login check.` : '',
+          parts.length ? `${routeName(file) ? `The ${routeName(file)} route` : file.split('/').pop()} has ${parts.join(' and ')} with no login check, so anyone who finds the address can use ${nOpen === 1 ? 'it' : 'them'}${fileGuarded > 0 ? ` (${sv(fileGuarded, 'other endpoint', 'other endpoints')} in the same file ${fileGuarded === 1 ? 'is' : 'are'} protected)` : ''}. If ${nOpen === 1 ? 'it is' : 'some are'} meant to be public, that's fine; otherwise ${nOpen === 1 ? 'it needs' : 'they need'} a login check.` : '',
           parts.length && hooks.length ? `It also accepts ${sv(hooks.length, 'webhook', 'webhooks')} without checking who sent ${hooks.length === 1 ? 'it' : 'them'}.` : hookText,
         ].filter(Boolean).join(' '),
         items: list.slice(0, 24).map((e) => 'r:' + e.i),
@@ -2205,14 +2243,14 @@ export function buildHealth({ graph, scan, arch, root }) {
   const summary = { high: 0, medium: 0, low: 0 };
   for (const i of kept) summary[i.severity]++;
   // appWide: [{ repo?, name, file, line, endpoints }], the app-wide checks some endpoints count as protected by alone
-  return { summary, issues: kept, ...(appWide.size ? { appWide: [...appWide.values()] } : {}), checked: whatWasChecked({ graph, scan, perRepo, live, usesSupabase, supabaseTables, firebaseFiles, findings }) };
+  return { summary, issues: kept, ...(appWide.size ? { appWide: [...appWide.values()] } : {}), ...(publicMarked.length ? { publicOnPurpose: publicMarked } : {}), checked: whatWasChecked({ graph, scan, perRepo, live, usesSupabase, supabaseTables, firebaseFiles, findings, publicCount: publicMarked.length }) };
 }
 
 // ---------- what was checked ----------
 // A clean Health panel means something only if each check had something to look at, so every check says what it
 // read, or that it found nothing to read. `loud` marks the gaps that matter: the code looks like it runs a server
 // (or uses Supabase) but the scan found nothing for the check to look at.
-function whatWasChecked({ graph, scan, perRepo, live, usesSupabase, supabaseTables, firebaseFiles, findings }) {
+function whatWasChecked({ graph, scan, perRepo, live, usesSupabase, supabaseTables, firebaseFiles, findings, publicCount = 0 }) {
   const out = [];
   const add = (check, label, checked, text, loud) => out.push({ check, label, checked, text, ...(loud ? { loud: true } : {}) });
 
@@ -2225,9 +2263,9 @@ function whatWasChecked({ graph, scan, perRepo, live, usesSupabase, supabaseTabl
     if (sv) servers.push({ file: f.path, what: `it ${sv.how || 'calls'} ${sv.what}` });
     else if (/(^|\/)supabase\/functions\/[^/]+\/index\.[jt]s$/.test(f.path)) servers.push({ file: f.path, what: 'it’s a Supabase Edge Function' });
   }
-  if (checkedRoutes) add('endpoints', 'Endpoint sign-in', true, found > checkedRoutes
+  if (checkedRoutes) add('endpoints', 'Endpoint sign-in', true, (found > checkedRoutes
     ? `checked ${checkedRoutes} of the ${found} endpoints found (the others are set up in a way Floorplan can’t check yet, or belong to scripts and tests)`
-    : `checked ${plural(checkedRoutes, 'endpoint')}`);
+    : `checked ${plural(checkedRoutes, 'endpoint')}`) + (publicCount ? `; ${publicCount} marked public on purpose in a comment, so not flagged` : ''));
   else if (found) add('endpoints', 'Endpoint sign-in', false, `not checked: ${plural(found, 'endpoint')} found, but set up in a way Floorplan can’t check for a login yet`);
   else if (servers.length) add('endpoints', 'Endpoint sign-in', false, `not checked: no endpoints found, but ${servers[0].file} looks like it runs a server (${servers[0].what})${servers.length > 1 ? `, and so ${servers.length === 2 ? 'does 1 other file' : `do ${servers.length - 1} other files`}` : ''}. Its endpoints may be set up in a way Floorplan doesn’t recognise yet, so nothing checked whether they need a login.`, true);
   else add('endpoints', 'Endpoint sign-in', false, 'not checked: no endpoints found. If your app has a server, it may use a setup Floorplan doesn’t recognise yet.');

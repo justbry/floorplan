@@ -35,6 +35,11 @@ export function fallbackFileName(p) {
 }
 
 export function fallbackRouteName(r) {
+  // SvelteKit's load (a page's data) and form actions: named for the page they belong to, not the function
+  if (r.kind === 'load' || r.kind === 'actions') {
+    const page = humanize(r.path.split('/').filter((s) => s && !/[<{:[*]/.test(s)).slice(-2).join(' ') || 'home').toLowerCase();
+    return r.kind === 'load' ? `Load ${page} page` : `Save ${page} form`;
+  }
   if (r.handler && !/^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|ANY)$/.test(r.handler)) return humanize(r.handler);
   const segs = r.path.split('/').filter((s) => s && !/[<{:[*]/.test(s));
   const verb = { GET: 'Get', POST: 'Create', PUT: 'Replace', PATCH: 'Update', DELETE: 'Delete' }[r.method] || r.method;

@@ -450,7 +450,8 @@ export function buildScreens({ graph, scan, root }) {
   };
   const inRanges = (line, ranges) => !ranges || ranges.some(([a, b]) => line >= a && line <= b);
   const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const stemName = (p) => { const b = P.basename(p).replace(/\.[^.]+$/, ''); return /^(index|__init__|route|page)$/.test(b) ? P.basename(P.dirname(p)) : b; };
+  // SvelteKit's +server, +page… files are named for their folder
+  const stemName = (p) => { const b = P.basename(p).replace(/\.[^.]+$/, ''); return /^(index|__init__|route|page)$/.test(b) || b.startsWith('+') ? P.basename(P.dirname(p)).replace(/^\((.*)\)$/, '$1') : b; };
   /** Which of a file's outgoing import links are used inside `text`, and what names/members they're used for. */
   const usedImports = (p, text, filter) => {
     const res = [];
@@ -528,6 +529,9 @@ export function buildScreens({ graph, scan, root }) {
   };
   const frontNote = (p, depth, parentName) => {
     const b = P.basename(p);
+    if (/^\+layout(@[^.]*)?\.svelte$/.test(b)) return 'The layout around this screen';
+    if (/^\+layout\.(ts|js)$/.test(b)) return 'Loads data for the layout';
+    if (/^\+page\.(ts|js)$/.test(b)) return 'Loads this screen’s data';
     if (/^use[A-Z]/.test(b) || /(^|\/)hooks?\//.test(p)) return 'Logic this screen uses';
     if (/(^|\/)(contexts?|stores?|state|atoms)\//i.test(p) || /(Context|Provider|Store|[-_.]store|slice|atoms?)\.[jt]sx?$/.test(b)) return 'Shared state this screen uses';
     if (/^[a-z]/.test(b) && /\.(ts|js|mjs)$/.test(b)) {
